@@ -2,6 +2,9 @@ local FIELD_TRUNCATE_THRESHOLD = 8
 local LINE_WRAP_THRESHOLD = 120
 local MAX_INT = math.maxinteger or (2 ^ 53)
 local PARSE_ERROR_NOTE = "[no entries: file has syntax errors - use the read tool instead]"
+-- A partial index is otherwise indistinguishable from a clean one, so it says so
+-- in-band, the way a truncated list marks itself.
+local PARTIAL_INDEX_NOTE = "[partial index: parser reported errors]"
 
 local EXT_TO_LANG = {
   rs = "rust",
@@ -898,12 +901,18 @@ local function extractor_for(name)
   return extract
 end
 
-local function index_source(source, lang_name)
+-- One candidate: the extractor and a parse of [source].
+local function run(source, lang_name)
+  -- The parser first: a name with no grammar is a refusal the caller falls
+  -- through, and that must be said before asking which extractor it has.
+  local parser, err = maki.treesitter.get_parser(source, parser_name(lang_name))
+  if not parser then
+    return nil, tostring(err)
+  end
   local extractor = extractor_for(LANG_ALIASES[lang_name] or lang_name)
   if not extractor then
     return nil, "unsupported language: " .. tostring(lang_name)
   end
-  local parser = maki.treesitter.get_parser(source, parser_name(lang_name))
   local root = parser:parse()[1]:root()
   local skeleton, meta = extractor(source, root)
   -- An empty skeleton reads as "this file declares nothing", and that is the
@@ -911,7 +920,54 @@ local function index_source(source, lang_name)
   if skeleton == "" and root:has_error() then
     skeleton = PARSE_ERROR_NOTE .. "\n"
   end
-  return skeleton, meta
+  return skeleton, meta, root
+end
+
+-- Callers pass an extension's candidate list, or a bare name (the specs do),
+-- which is a single candidate. The first candidate that parses cleanly wins. A
+-- candidate that parsed with errors is kept as a partial answer and the next is
+-- tried, so a grammar that cannot read the file never hides one that can. A
+-- candidate with no grammar at all is a refusal, not an answer.
+local function index_source(source, lang)
+  local candidates = type(lang) == "table" and lang or { lang }
+  local partial
+  local refusal
+  for _, candidate in ipairs(candidates) do
+    local skeleton, meta, root = run(source, candidate)
+    if skeleton then
+      -- A clean parse has said all it has to say about the file, even when it
+      -- found nothing, so the next grammar is not tried.
+      if not root:has_error() then
+        return skeleton, meta
+      end
+      partial = partial or { skeleton, meta, root }
+    else
+      -- A missing grammar or an extractor refusing the file is no better than a
+      -- partial skeleton, so keep looking.
+      refusal = refusal or meta
+    end
+  end
+  if not partial then
+    return nil, refusal
+  end
+  local skeleton, meta, root = partial[1], partial[2], partial[3]
+  -- An empty skeleton reads as "this file declares nothing", which is the wrong
+  -- story for a file the parser could not read.
+  if skeleton == "" and root:has_error() then
+    return PARSE_ERROR_NOTE .. "\n", meta
+  end
+  -- The note is for a file one grammar could not read and another only partly
+  -- could. A single grammar that parsed most of the file has just reported its
+  -- own error the usual way, so it says nothing extra.
+  if not refusal then
+    return skeleton, meta
+  end
+  -- The note takes line 1, so every line's meta moves down one.
+  local shifted = {}
+  for line, value in pairs(meta or {}) do
+    shifted[type(line) == "number" and line + 1 or line] = value
+  end
+  return PARTIAL_INDEX_NOTE .. "\n" .. skeleton, shifted
 end
 
 local LANG_TO_EXT = {}
@@ -928,4 +984,5 @@ return {
   FILENAME_TO_LANG = FILENAME_TO_LANG,
   TRUNCATED_SUFFIX = TRUNCATED_SUFFIX,
   PARSE_ERROR_NOTE = PARSE_ERROR_NOTE,
+  PARTIAL_INDEX_NOTE = PARTIAL_INDEX_NOTE,
 }

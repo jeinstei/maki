@@ -82,14 +82,17 @@ fn register(
 }
 
 /// Looks up the tree-sitter language name for {filetype}.
-/// Returns the registered language, or falls back to {filetype} itself if
-/// a grammar with that name exists. Returns nil when nothing matches.
+/// Returns the registered language, then the name itself when a grammar answers
+/// to it, then the grammar an extension parses as, so `"rs"` answers `"rust"`
+/// the way Neovim's `get_lang` accepts a file extension. Returns nil when
+/// nothing matches.
 ///
-/// @param filetype string Filetype to look up, e.g. `"ts"`.
+/// @param filetype string Filetype or extension to look up, e.g. `"ts"` or `"rs"`.
 /// @return (string|nil) Language name, or nil.
 /// @example
 /// maki.treesitter.language.register("tsx", { "tsx", "jsx" })
 /// local lang = maki.treesitter.language.get_lang("jsx") -- "tsx"
+/// local rust = maki.treesitter.language.get_lang("rs") -- "rust"
 #[lua_fn]
 fn get_lang(
     _lua: &Lua,
@@ -103,10 +106,10 @@ fn get_lang(
         return Ok(Some(lang.clone()));
     }
     drop(guard);
-    if Language::from_name(&filetype).is_some() {
+    if Language::parser_language(&filetype).is_some() {
         return Ok(Some(filetype));
     }
-    Ok(None)
+    Ok(Language::from_extension(&filetype).map(|lang| lang.name().to_owned()))
 }
 
 /// Returns all filetypes that have been registered for {lang}.
