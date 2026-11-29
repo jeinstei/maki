@@ -82,6 +82,7 @@ use crate::api::util::pair::{Pair, err_pair};
 use crate::api::util::setup::ConfigStore;
 use crate::api::{Owner, create_maki_global};
 use crate::background::{BackgroundInfo, BackgroundTask, BackgroundTasks, Fire, Kind, MovedEnd};
+use crate::data_files::DataFiles;
 use crate::docs_render;
 use crate::error::PluginError;
 use crate::jobs::{JobEvent, JobOwner, JobReaper, JobStore, deliver_job_event};
@@ -89,8 +90,7 @@ use crate::key_lint::KeyLint;
 use crate::loader::{EventHandle, bundled_source};
 use crate::pack::Interaction;
 use crate::plugin_permissions::{
-    Ceiling, Permission, PluginPermissions, PluginReach, denied_error, grant_hint,
-    load_plugin_permissions,
+    Ceiling, Permission, PluginPermissions, denied_error, grant_hint, load_plugin_permissions,
 };
 
 const INTERRUPT_SHUTDOWN_MSG: &str = "plugin interrupted: host shutting down";
@@ -315,6 +315,9 @@ fn load_user_source<'a>(lua: &'a Lua, name: &str, source: &'a str) -> Chunk<'a> 
 /// boring default, by every other caller.
 pub struct LoadContext {
     pub plugin_dir: Option<PathBuf>,
+    /// The files the package's manifest declares under `[data]`, resolved
+    /// against its root. Empty for every load that is not a package.
+    pub data: DataFiles,
     pub permissions: PluginPermissions,
     /// The slugs this load may register: the manifest's `providers` list
     /// intersected with the user's approval. Everything but a package loads
@@ -342,6 +345,7 @@ impl LoadContext {
     pub fn plain(plugin_dir: Option<PathBuf>, permissions: PluginPermissions) -> Self {
         Self {
             plugin_dir,
+            data: DataFiles::default(),
             permissions,
             granted_providers: Arc::from(Vec::new()),
             opts: PluginOpts::default(),
@@ -357,6 +361,7 @@ impl LoadContext {
     pub fn config(plugin_dir: Option<PathBuf>, permissions: PluginPermissions) -> Self {
         Self {
             plugin_dir,
+            data: DataFiles::default(),
             permissions,
             granted_providers: Arc::from(Vec::new()),
             opts: PluginOpts::default(),
@@ -3934,6 +3939,14 @@ impl LuaRuntime {
         if let Some(mut store) = self.lua.app_data_mut::<SlotStore>() {
             store.clear_plugin(name);
         }
+        // Grammars go with the plugin that loaded them, so an unloaded plugin
+        // stops answering for names and extensions it brought. The code stays
+        // mapped, because a tree parsed from it may still be open.
+        if let Some(store) = self.lua.app_data_ref::<crate::api::treesitter::Store>()
+            && let Ok(mut grammars) = store.0.lock()
+        {
+            grammars.remove_owner(name);
+        }
         // A row stays on screen with the layer that drew it gone, but its
         // handler captured the permissions the user just revoked.
         clear_plugin_rows(&self.lua, name);
@@ -4186,15 +4199,6 @@ impl LuaRuntime {
         context: LoadContext,
         config: Option<ConfigLoad<'_>>,
     ) -> LoadResult {
-        let LoadContext {
-            plugin_dir,
-            permissions,
-            granted_providers,
-            opts,
-            revision_guard,
-            package,
-            authority,
-        } = context;
         let map_err = |e: mlua::Error| PluginError::Lua {
             plugin: name.to_string(),
             source: e,
@@ -4212,7 +4216,7 @@ impl LuaRuntime {
         let pending_rules: PendingRules = Arc::default();
         let pack_ops_checkpoint = with_packs(&self.lua, |packs| packs.pending.len());
 
-        let require_root = plugin_dir.as_ref().and_then(|dir| match config {
+        let require_root = context.plugin_dir.as_ref().and_then(|dir| match config {
             Some(_) => Some(RequireRoot::trusted(dir.join("lua"))),
             None => RequireRoot::sandboxed(dir),
         });
@@ -4222,14 +4226,20 @@ impl LuaRuntime {
             Arc::clone(&pending_rules),
             Owner {
                 name: Arc::clone(&name),
-                authority,
-                granted_providers,
+                authority: context.authority,
+                granted_providers: Arc::clone(&context.granted_providers),
             },
             self.ui_action_tx.clone(),
-            &PluginReach::new(permissions.clone()),
-            Arc::clone(&opts),
+            &context,
         )
         .map_err(map_err)?;
+        let LoadContext {
+            permissions,
+            opts,
+            revision_guard,
+            package,
+            ..
+        } = context;
 
         if let Some(config) = config {
             let setup_fn =
@@ -4239,7 +4249,7 @@ impl LuaRuntime {
 
             let pack = match config.scope {
                 ConfigScope::Global => crate::api::pack::create_pack_table(&self.lua),
-                _ => crate::api::pack::create_pack_read_table(&self.lua),
+                _ => crate::api::pack::create_pack_read_table(&self.lua, None),
             }
             .map_err(map_err)?;
             maki.set("pack", pack).map_err(map_err)?;

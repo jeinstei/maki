@@ -37,6 +37,8 @@ strum = { workspace = true }
 futures = { workspace = true }
 pin-project-lite = { workspace = true }
 tree-sitter = { workspace = true }
+libloading = { workspace = true, optional = true }
+tree-sitter-language = { workspace = true, optional = true }
 unicode-width = { workspace = true }
 url = { workspace = true }
 regex = { workspace = true }
@@ -72,7 +74,6 @@ tree-sitter-starlark = { workspace = true }
 tree-sitter-swift = { workspace = true }
 tree-sitter-toml-ng = { workspace = true }
 tree-sitter-typescript = { workspace = true }
-tree-sitter-vlang = { workspace = true }
 tree-sitter-zig = { workspace = true }
 tree-sitter-dart = { workspace = true }
 tree-sitter-yaml = { workspace = true }
@@ -81,6 +82,10 @@ tree-sitter-css = { workspace = true }
 tree-sitter-hcl = { workspace = true }
 tree-sitter-json = { workspace = true }
 tree-sitter-make = { workspace = true }
+
+[features]
+grammars-dylib = ["dep:libloading", "dep:tree-sitter-language"]
+grammars-wasm = ["tree-sitter/wasm"]
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true }

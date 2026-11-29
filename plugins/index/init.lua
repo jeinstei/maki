@@ -203,7 +203,13 @@ Return a compact overview of a source file: imports, type definitions, function 
         return { llm_output = "Unsupported file type: (no extension). Use the read tool instead.", is_error = true }
       end
 
-      lang = indexer.EXT_TO_LANG[ext]
+      -- A compiled-in table decides first, so a plugin cannot take over an
+      -- extension maki already maps. It can still contribute: the names it
+      -- claimed are tried after the compiled-in ones, and `index_source` falls
+      -- through to them when the compiled-in grammar rejects the file. `.v` is
+      -- why that matters: it is V first, and Verilog only parses as
+      -- SystemVerilog, which a plugin may be the one to supply.
+      lang = indexer.candidates(ext)
       if not lang then
         return { llm_output = "Unsupported file type: ." .. ext .. ". Use the read tool instead.", is_error = true }
       end

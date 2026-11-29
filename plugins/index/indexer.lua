@@ -1,3 +1,5 @@
+local languages = require("languages")
+
 local FIELD_TRUNCATE_THRESHOLD = 8
 local LINE_WRAP_THRESHOLD = 120
 local MAX_INT = math.maxinteger or (2 ^ 53)
@@ -150,6 +152,64 @@ end
 
 local function truncated_msg(total)
   return "[" .. (total - FIELD_TRUNCATE_THRESHOLD) .. " more truncated]"
+end
+
+-- A node's text on one line, with the padding some grammars put just inside
+-- brackets removed, since those spaces cost tokens without adding meaning.
+local function one_line(node, source)
+  return (
+    compact_ws(get_text(node, source))
+      :gsub("%s+$", "")
+      :gsub("([%[%(])%s+", "%1")
+      :gsub("%s+([%]%)])", "%1")
+      :gsub("(%d)%s+:%s+(%d)", "%1:%2")
+  )
+end
+
+local function statement_line(node, source)
+  return (one_line(node, source):gsub("%s*;$", ""))
+end
+
+local function field_text(node, field, source)
+  local value = node:field(field)[1]
+  return value and get_text(value, source) or nil
+end
+
+local function add_all(dst, src)
+  for _, item in ipairs(src) do
+    dst[#dst + 1] = item
+  end
+  return dst
+end
+
+-- Buckets that keep their first {limit} members, so a per-category budget holds
+-- however many sources fill it. `get` takes an optional marker builder for
+-- lists whose marker must be a rich item, such as an entry carrying a range.
+--
+-- Members on one line share a line number, so reuniting the categories cannot
+-- recover their order among themselves. That order does not matter: the line is
+-- the address a reader acts on.
+local function capped_buckets(limit)
+  limit = limit or FIELD_TRUNCATE_THRESHOLD
+  local buckets, counts = {}, {}
+  local api = {}
+  function api.push(key, item)
+    counts[key] = (counts[key] or 0) + 1
+    if counts[key] > limit then
+      return
+    end
+    buckets[key] = buckets[key] or {}
+    buckets[key][#buckets[key] + 1] = item
+  end
+  function api.get(key, marker)
+    local kept = buckets[key] or {}
+    local total = counts[key] or 0
+    if total > limit then
+      kept[#kept + 1] = marker and marker(key, total) or truncated_msg(total)
+    end
+    return kept
+  end
+  return api
 end
 
 local function wrap_csv(items, indent)
@@ -351,6 +411,7 @@ local SECTIONS = {
   { key = "Instruction", header = "instructions:" },
   { key = "Target", header = "targets:" },
   { key = "Block", header = "blocks:" },
+  { key = "DesignUnit", header = "units:" },
   { key = "Type", header = "types:" },
   { key = "Trait", header = "traits:" },
   { key = "Impl", header = "impls:" },
@@ -789,6 +850,11 @@ local U = {
   CHILD_DETAILED = CHILD_DETAILED,
   CHILD_BRIEF = CHILD_BRIEF,
   get_text = get_text,
+  one_line = one_line,
+  statement_line = statement_line,
+  field_text = field_text,
+  add_all = add_all,
+  capped_buckets = capped_buckets,
   line_start = line_start,
   line_end = line_end,
   find_child = find_child,
@@ -881,6 +947,22 @@ local function extractor_for(name)
   if EXTRACTORS[name] then
     return EXTRACTORS[name]
   end
+  -- A plugin asks for a language index does not ship and supplies its own
+  -- extractor. Checked first, because the guard below exists so only a name
+  -- index maps becomes a module path, and a language only a grammar supplies
+  -- has no module under lang/.
+  local supplied = languages.extractor(name, U)
+  if supplied then
+    -- Read through `default_extract` by the layer that holds it, so it answers
+    -- `nil` for a file it has no entry in, which falls through to the next
+    -- candidate. A plugin's own `extract` returning an empty skeleton does the
+    -- same, and both keep the note a parse error gets.
+    EXTRACTORS[name] = supplied.extract
+      or function(source, root)
+        return default_extract(supplied, source, root)
+      end
+    return EXTRACTORS[name]
+  end
   -- Guards the require below: only a name we map an extension or filename to
   -- may turn into a module path.
   if not KNOWN_LANGS[name] then
@@ -970,6 +1052,30 @@ local function index_source(source, lang)
   return PARTIAL_INDEX_NOTE .. "\n" .. skeleton, shifted
 end
 
+-- Every grammar {ext} may be read with, in the order to try them: the
+-- compiled-in candidates first, so a plugin can never take over an extension
+-- maki already maps, then whatever plugins claimed for it. Never empty for an
+-- extension something claims, and empty when nothing does.
+local function candidates(ext)
+  local compiled = EXT_TO_LANG[ext]
+  local added = maki.treesitter.language.filetypes(ext)
+  if not compiled then
+    return #added > 0 and added or nil
+  end
+  local merged = {}
+  local seen = {}
+  for _, name in ipairs(type(compiled) == "table" and compiled or { compiled }) do
+    merged[#merged + 1] = name
+    seen[name] = true
+  end
+  for _, name in ipairs(added) do
+    if not seen[name] then
+      merged[#merged + 1] = name
+    end
+  end
+  return merged
+end
+
 local LANG_TO_EXT = {}
 for ext, lang in pairs(EXT_TO_LANG) do
   if not LANG_TO_EXT[lang] then
@@ -980,6 +1086,7 @@ end
 return {
   index_source = index_source,
   EXT_TO_LANG = EXT_TO_LANG,
+  candidates = candidates,
   LANG_TO_EXT = LANG_TO_EXT,
   FILENAME_TO_LANG = FILENAME_TO_LANG,
   TRUNCATED_SUFFIX = TRUNCATED_SUFFIX,

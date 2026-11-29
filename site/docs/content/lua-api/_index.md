@@ -6697,20 +6697,31 @@ maki.treesitter.language.add({lang}, {opts?})
 ```
 
 Registers {lang} for use with tree-sitter.
-Call this to confirm a language grammar is available. Like
-`vim.treesitter.language.add`. Custom grammar paths are not yet supported.
+Call this to confirm a language grammar is available, or to load one from a
+file. Like `vim.treesitter.language.add`.
+
+A compiled-in grammar needs no `path`. A grammar file is loaded by its
+extension: a `.so` exporting `tree_sitter_<lang>` needs a build with the
+`grammars-dylib` feature, and a `.wasm` a build with `grammars-wasm`. The
+grammar must be built against the same tree-sitter language ABI as maki,
+because the loader refuses one that is not rather than parse with it.
+
+A shared object stays mapped for the session. maki cannot unload it while
+anything parses with it, and code it runs has maki's own privileges, so load
+only a grammar you built or trust. A wasm grammar runs sandboxed and a trap
+in it is an error rather than a crash.
 
 **Parameters:**
 
 - `{lang}` (`string`) Language name, e.g. `"rust"`.
-- `{opts?}` (`table?`) Options table (the `path` key is not yet supported).
+- `{opts?}` (`table?`) `{ path = "/abs/libx.so", filetypes = { "x" } }`. The filetypes are what an extension routes to once registered.
 
-**Returns:** (`boolean?`, `string?`) `true`, or nil plus an error if {lang} is unknown.
+**Returns:** (`boolean?`, `string?`) `true`, or nil plus an error saying why not.
 
 **Example:**
 
 ```lua
-if not maki.treesitter.language.add("lua") then return end
+local ok, err = maki.treesitter.language.add("mygrammar", { path = "/abs/libmygrammar.so", filetypes = { "myg" } })
 ```
 
 ---
@@ -6744,12 +6755,14 @@ maki.treesitter.language.get_lang({filetype})
 ```
 
 Looks up the tree-sitter language name for {filetype}.
-Returns the registered language, or falls back to {filetype} itself if
-a grammar with that name exists. Returns nil when nothing matches.
+Returns the registered language, then the name itself when a grammar answers
+to it, then the grammar an extension parses as, so `"rs"` answers `"rust"`
+the way Neovim's `get_lang` accepts a file extension. Returns nil when
+nothing matches.
 
 **Parameters:**
 
-- `{filetype}` (`string`) Filetype to look up, e.g. `"ts"`.
+- `{filetype}` (`string`) Filetype or extension to look up, e.g. `"ts"` or `"rs"`.
 
 **Returns:** (`string|nil`) Language name, or nil.
 
@@ -6758,6 +6771,7 @@ a grammar with that name exists. Returns nil when nothing matches.
 ```lua
 maki.treesitter.language.register("tsx", { "tsx", "jsx" })
 local lang = maki.treesitter.language.get_lang("jsx") -- "tsx"
+local rust = maki.treesitter.language.get_lang("rs") -- "rust"
 ```
 
 ---
@@ -6781,6 +6795,31 @@ Returns all filetypes that have been registered for {lang}.
 ```lua
 local fts = maki.treesitter.language.get_filetypes("tsx")
 -- { "tsx", "jsx" }
+```
+
+---
+
+### `maki.treesitter.language.filetypes()` {#maki-treesitter-language-filetypes}
+
+```lua
+maki.treesitter.language.filetypes({filetype})
+```
+
+The languages a plugin registered for {filetype}, in the order they were
+registered. A plugin adds an extension by adding a grammar that claims it,
+and the index tool asks here for an extension no compiled-in grammar maps.
+Empty when none does.
+
+**Parameters:**
+
+- `{filetype}` (`string`) Filetype or extension, e.g. `"foo"`.
+
+**Returns:** (`string[]`) Language names, empty when no plugin registered one.
+
+**Example:**
+
+```lua
+local names = maki.treesitter.language.filetypes("foo")
 ```
 
 ---

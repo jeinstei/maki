@@ -30,6 +30,7 @@ use crate::api::util::command::{
     HintReader, LuaCommandReader, PlanActionOutcome, PlanFormRow, PlanMenu, UiAction,
 };
 use crate::background::BackgroundTasks;
+use crate::data_files::DataFiles;
 use crate::error::PluginError;
 use crate::pack::{DiscoveredPackage, Interaction};
 use crate::plugin_permissions::{
@@ -738,10 +739,12 @@ impl PluginHost {
         opts: PluginOpts,
     ) -> Result<(), PluginError> {
         check_plugin_compatibility(&package.name, Some(&package.dir))?;
+        let data = DataFiles::load(&package.dir)?;
         self.ask(|reply| Request::RunPackLoader {
             declared,
             context: LoadContext {
                 plugin_dir: Some(package.dir.clone()),
+                data,
                 permissions,
                 granted_providers,
                 opts,
@@ -806,6 +809,9 @@ impl PluginHost {
             });
         }
 
+        // Read before any chunk runs, so a manifest that names a file wrong
+        // refuses the package instead of failing at the line that asks for it.
+        let data = DataFiles::load(&root)?;
         let mut chunks = Vec::with_capacity(files.len());
         for path in files {
             let source = fs::read_to_string(&path).map_err(|e| PluginError::Io {
@@ -819,6 +825,7 @@ impl PluginHost {
             chunks,
             LoadContext {
                 plugin_dir: Some(root),
+                data,
                 permissions,
                 granted_providers,
                 opts,

@@ -196,6 +196,30 @@ Only the interactive UI can ask. `--print`, SDK mode, the ACP server, and the
 other subcommands never prompt, so a package waiting for a decision comes back
 as a startup warning instead of loading.
 
+## Files a package ships
+
+A package's code runs as plain Lua chunks, so it cannot name a file of its own.
+List the files it ships under `[data]`, with paths relative to the package root:
+
+```toml
+[data]
+dylib = "grammar/libvhdl.so"
+```
+
+The package reads an absolute path as `maki.pack.data.dylib` and passes it to
+whichever API wants it:
+
+```lua
+maki.treesitter.language.add("vhdl", {
+  path = maki.pack.data.dylib,
+  filetypes = { "vhd", "vhdl" },
+})
+```
+
+A path that resolves outside the package is refused, so a manifest cannot name
+a file elsewhere on the machine. A missing file refuses the package at load,
+before any of its code runs.
+
 ## Upgrading plugins
 
 A plugin written for an older Maki may need these changes:

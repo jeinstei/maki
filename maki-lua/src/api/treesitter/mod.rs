@@ -8,15 +8,35 @@ use maki_lua_macro::{lua_fn, lua_table};
 use mlua::{AnyUserData, Lua, LuaString, Result as LuaResult, Table};
 
 use crate::api::util::pair::{Pair, err_pair};
-use crate::language::Language;
+use std::sync::{Arc, Mutex};
+
+use crate::language::{GrammarStore, Language};
 use language_tree::LuaLanguageTree;
 use node::LuaNode;
 
-fn parse_impl(lua: &Lua, source: String, lang_name: String) -> LuaResult<Pair<AnyUserData>> {
-    let Some(lang) = Language::from_name(&lang_name) else {
+fn parse_impl(
+    lua: &Lua,
+    store: &Arc<Mutex<GrammarStore>>,
+    source: String,
+    lang_name: String,
+) -> LuaResult<Pair<AnyUserData>> {
+    let (lang, keep) = {
+        let grammars = store
+            .lock()
+            .map_err(|_| mlua::Error::runtime("grammar store poisoned"))?;
+        let lang = Language::parser_language(&grammars, &lang_name);
+        (lang, grammars.keep_of(&lang_name))
+    };
+    let Some(lang) = lang else {
         return Ok(err_pair(format!("no language registered: {lang_name}")));
     };
-    let tree = LuaLanguageTree::new(source.into(), lang_name.into(), lang);
+    let tree = LuaLanguageTree::new(
+        source.into(),
+        lang_name.into(),
+        lang,
+        keep,
+        Arc::clone(store),
+    );
     Ok((Some(lua.create_userdata(tree)?), None))
 }
 
@@ -31,8 +51,13 @@ fn parse_impl(lua: &Lua, source: String, lang_name: String) -> LuaResult<Pair<An
 /// local parser, err = maki.treesitter.get_parser(src, "lua")
 /// if err then print("error: " .. err) end
 #[lua_fn]
-fn get_parser(lua: &Lua, source: String, lang: String) -> LuaResult<Pair<AnyUserData>> {
-    parse_impl(lua, source, lang)
+fn get_parser(
+    lua: &Lua,
+    #[ctx] store: Arc<Mutex<GrammarStore>>,
+    source: String,
+    lang: String,
+) -> LuaResult<Pair<AnyUserData>> {
+    parse_impl(lua, &store, source, lang)
 }
 
 /// Alias for `get_parser`. Use whichever name you prefer.
@@ -41,8 +66,13 @@ fn get_parser(lua: &Lua, source: String, lang: String) -> LuaResult<Pair<AnyUser
 /// @param lang string Language name.
 /// @return (LanguageTree|nil, string|nil) Parser, or nil and an error message.
 #[lua_fn]
-fn get_string_parser(lua: &Lua, source: String, lang: String) -> LuaResult<Pair<AnyUserData>> {
-    parse_impl(lua, source, lang)
+fn get_string_parser(
+    lua: &Lua,
+    #[ctx] store: Arc<Mutex<GrammarStore>>,
+    source: String,
+    lang: String,
+) -> LuaResult<Pair<AnyUserData>> {
+    parse_impl(lua, &store, source, lang)
 }
 
 /// Gets the text that {node} covers in {source}.
@@ -190,16 +220,39 @@ lua_table! {
     /// local trees = parser:parse()
     /// local root = trees[1]:root()
     /// ```
-    extend "maki.treesitter" => pub(crate) fn add_treesitter_fns(), DOCS [
-        get_parser, get_string_parser, get_node_text, get_node_range, get_range,
+    extend "maki.treesitter" => pub(crate) fn add_treesitter_fns(
+        store: Arc<Mutex<GrammarStore>>,
+    ), DOCS [
+        get_parser(store), get_string_parser(store), get_node_text, get_node_range, get_range,
         is_ancestor, is_in_node_range, node_contains, get_node,
     ]
 }
 
-pub(crate) fn create_treesitter_table(lua: &Lua) -> LuaResult<Table> {
+pub(crate) fn create_treesitter_table(lua: &Lua, plugin: &Arc<str>) -> LuaResult<Table> {
+    let store = store(lua);
     let t = lua.create_table()?;
-    add_treesitter_fns(&t, lua)?;
-    t.set("language", language::create_language_module(lua)?)?;
+    add_treesitter_fns(&t, lua, Arc::clone(&store))?;
+    t.set(
+        "language",
+        language::create_language_module(lua, store, Arc::clone(plugin))?,
+    )?;
     t.set("query", query::create_query_module(lua)?)?;
     Ok(t)
 }
+
+/// The one grammar store for this Lua state, made on first use.
+///
+/// Every plugin gets its own `maki` global, so a store made per global would
+/// leave a grammar a plugin registered invisible to every other plugin. The
+/// store is app data on the shared Lua state instead, which is what lets one
+/// package supply a grammar that the index plugin parses with.
+fn store(lua: &Lua) -> Arc<Mutex<GrammarStore>> {
+    if let Some(store) = lua.app_data_ref::<Store>() {
+        return Arc::clone(&store.0);
+    }
+    let store = Arc::new(Mutex::new(GrammarStore::new()));
+    lua.set_app_data(Store(Arc::clone(&store)));
+    store
+}
+
+pub(crate) struct Store(pub(crate) Arc<Mutex<GrammarStore>>);

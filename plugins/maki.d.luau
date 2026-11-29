@@ -200,6 +200,7 @@ declare maki: {
       register: @checked (lang: string, filetype: any) -> (),
       get_lang: @checked (filetype: string) -> (string?),
       get_filetypes: @checked (lang: string) -> (any),
+      filetypes: @checked (filetype: string) -> (any),
       inspect: @checked (lang: string) -> (any),
     },
     query: {

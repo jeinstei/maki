@@ -407,8 +407,11 @@ pub(crate) fn spec_to_lua(
     Ok(table)
 }
 
-pub(crate) fn create_pack_read_table(lua: &Lua) -> LuaResult<Table> {
+pub(crate) fn create_pack_read_table(lua: &Lua, data: Option<Table>) -> LuaResult<Table> {
     let table = lua.create_table()?;
+    if let Some(data) = data {
+        table.set("data", data)?;
+    }
     table.set(
         "add",
         lua.create_function(|_, _: MultiValue| -> LuaResult<()> {

@@ -1,27 +1,62 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use crate::language::Language;
+use crate::language::{GrammarStore, Keep};
 use maki_lua_macro::{lua_class, lua_fn};
 use mlua::{Function, Lua, Result as LuaResult, Table, Value as LuaValue};
-use tree_sitter::{Parser, Tree};
+use tree_sitter::{Language as TsLanguage, Parser, Tree};
 
 use super::tree::LuaTree;
 
 pub(crate) struct LuaLanguageTree {
     tree: Option<Arc<Tree>>,
+    /// The session's grammars. A wasm language needs its store for the parse
+    /// and hands it back afterwards; no other grammar keeps one, so a build
+    /// without the wasm loader never reads it.
+    #[cfg_attr(not(feature = "grammars-wasm"), allow(dead_code))]
+    store: Arc<Mutex<GrammarStore>>,
+    /// `None` for a compiled-in grammar, whose code the binary holds. A
+    /// plugin grammar's handle points into code this keeps loaded.
+    keep: Option<Keep>,
     source: Arc<str>,
     lang_name: Arc<str>,
-    lang: Language,
+    lang: TsLanguage,
 }
 
 impl LuaLanguageTree {
-    pub(crate) fn new(source: Arc<str>, lang_name: Arc<str>, lang: Language) -> Self {
+    pub(crate) fn new(
+        source: Arc<str>,
+        lang_name: Arc<str>,
+        lang: TsLanguage,
+        keep: Option<Keep>,
+        store: Arc<Mutex<GrammarStore>>,
+    ) -> Self {
         Self {
             tree: None,
+            store,
+            keep,
             source,
             lang_name,
             lang,
         }
+    }
+
+    /// Lets a wasm grammar's parser reach its store. Called before
+    /// `set_language`, which answers [`LanguageError::Wasm`] for a wasm
+    /// language under a parser that never saw one.
+    #[cfg(feature = "grammars-wasm")]
+    fn attach_wasm_store(&self, parser: &mut Parser) -> Result<(), mlua::Error> {
+        if !self.lang.is_wasm() {
+            return Ok(());
+        }
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| mlua::Error::runtime("grammar store poisoned"))?
+            .take_wasm_store()
+            .map_err(mlua::Error::runtime)?;
+        parser
+            .set_wasm_store(store)
+            .map_err(|e| mlua::Error::runtime(format!("failed to set wasm store: {e}")))
     }
 
     fn ensure_parsed(&mut self) -> Result<Arc<Tree>, mlua::Error> {
@@ -29,13 +64,30 @@ impl LuaLanguageTree {
             return Ok(Arc::clone(tree));
         }
         let mut parser = Parser::new();
-        parser
-            .set_language(&self.lang.ts_language())
-            .map_err(|e| mlua::Error::runtime(format!("failed to set language: {e}")))?;
-        let tree = parser
-            .parse(self.source.as_bytes(), None)
-            .ok_or_else(|| mlua::Error::runtime("parse returned no tree"))?;
-        let tree = Arc::new(tree);
+        #[cfg(feature = "grammars-wasm")]
+        self.attach_wasm_store(&mut parser)?;
+        // A grammar loaded from a file points into code nothing else keeps:
+        // the parser holds the library until its tree is built, and the
+        // LanguageTree holds it for as long as any node of that tree is read.
+        let _loaded = &self.keep;
+        // Every path below this point hands the store back, whatever it decides,
+        // because a store that goes with the parser instead is instantiated
+        // memory the session never sees again.
+        let outcome = parser
+            .set_language(&self.lang)
+            .map_err(|e| mlua::Error::runtime(format!("failed to set language: {e}")))
+            .and_then(|()| {
+                parser
+                    .parse(self.source.as_bytes(), None)
+                    .ok_or_else(|| mlua::Error::runtime("parse returned no tree"))
+            });
+        #[cfg(feature = "grammars-wasm")]
+        if let Some(store) = parser.take_wasm_store()
+            && let Ok(mut grammars) = self.store.lock()
+        {
+            grammars.give_wasm_store(store);
+        }
+        let tree = Arc::new(outcome?);
         self.tree = Some(Arc::clone(&tree));
         Ok(tree)
     }

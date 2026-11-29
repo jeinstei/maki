@@ -121,7 +121,8 @@ mod tests {
 
     use super::{DocKind, api_docs};
     use crate::api::{Owner, create_maki_global};
-    use crate::plugin_permissions::{PluginPermissions, PluginReach};
+    use crate::plugin_permissions::PluginPermissions;
+    use crate::runtime::LoadContext;
     use maki_providers::plugin::DeclAuthority;
 
     fn resolve_table(maki: &Table, path: &str) -> Table {
@@ -162,8 +163,7 @@ mod tests {
                 granted_providers: Arc::from(Vec::new()),
             },
             Some(ui_tx),
-            &PluginReach::new(permissions),
-            Arc::default(),
+            &LoadContext::plain(None, permissions),
         )
         .unwrap()
     }
@@ -211,21 +211,16 @@ mod tests {
 
         // Documented here but attached by the runtime rather than by
         // `create_maki_global`, so the table built for this test has none of
-        // it. `setup` is attached only when a config store is present.
-        const RUNTIME_ATTACHED: [&str; 1] = ["setup"];
+        // it. `setup` is attached only when a config store is present, and
+        // `pack.data` only for a package whose manifest declares one. A
+        // runtime key keeps its last segment, so it matches however deep it is.
+        const RUNTIME_ATTACHED: [&str; 2] = ["setup", "data"];
 
         for (name, mut expected) in documented {
-            if RUNTIME_ATTACHED
-                .iter()
-                .any(|only| name == format!("maki.{only}"))
-            {
-                continue;
-            }
-            let actual = table_keys(&resolve_table(&maki, name));
-            if name == "maki" {
-                for only in RUNTIME_ATTACHED {
-                    expected.remove(only);
-                }
+            let mut actual = table_keys(&resolve_table(&maki, name));
+            for only in RUNTIME_ATTACHED {
+                expected.remove(only);
+                actual.remove(only);
             }
             let expected: BTreeSet<String> = expected.iter().map(|s| s.to_string()).collect();
             assert_eq!(

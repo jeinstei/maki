@@ -46,6 +46,12 @@ rustix = { workspace = true }
 [dev-dependencies]
 test-case = { workspace = true }
 
+[features]
+# Off by default: each is a complete grammar loader and a package needs one.
+# `grammars-dylib` costs a few KB, `grammars-wasm` about 15 MB.
+grammars-dylib = ["maki-lua/grammars-dylib"]
+grammars-wasm = ["maki-lua/grammars-wasm"]
+
 [workspace]
 members = [
   "maki-acp",
@@ -162,6 +168,8 @@ rustls-platform-verifier = { version = "0.7", default-features = false }
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["std"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 libc = "0.2"
+libloading = "0.9"
+tree-sitter-language = "0.1"
 windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
 nucleo = "0.5"
 nucleo-matcher = "0.3"
@@ -197,7 +205,6 @@ tree-sitter-starlark = "1"
 tree-sitter-swift = "0.7"
 tree-sitter-toml-ng = "0.7"
 tree-sitter-typescript = "0.23"
-tree-sitter-vlang = "0.1"
 tree-sitter-zig = "1"
 tree-sitter-dart = "0.3"
 tree-sitter-yaml = "0.7"
