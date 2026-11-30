@@ -16,7 +16,7 @@ pub(crate) struct LuaLanguageTree {
     store: Arc<Mutex<GrammarStore>>,
     /// `None` for a compiled-in grammar, whose code the binary holds. A
     /// plugin grammar's handle points into code this keeps loaded.
-    keep: Option<Keep>,
+    keep: Option<Arc<Keep>>,
     source: Arc<str>,
     lang_name: Arc<str>,
     lang: TsLanguage,
@@ -33,11 +33,15 @@ impl LuaLanguageTree {
         Self {
             tree: None,
             store,
-            keep,
+            keep: keep.map(Arc::new),
             source,
             lang_name,
             lang,
         }
+    }
+
+    fn tree_of(&self, tree: Arc<Tree>) -> LuaTree {
+        LuaTree::new(tree, self.keep.clone())
     }
 
     /// Lets a wasm grammar's parser reach its store. Called before
@@ -106,12 +110,7 @@ fn parse(lua: &Lua, this: &mut LuaLanguageTree, range: Option<LuaValue>) -> LuaR
     let _ = range;
     let tree = this.ensure_parsed()?;
     let result = lua.create_table()?;
-    result.raw_set(
-        1,
-        LuaTree {
-            inner: Arc::clone(&tree),
-        },
-    )?;
+    result.raw_set(1, this.tree_of(Arc::clone(&tree)))?;
     Ok(result)
 }
 
@@ -141,12 +140,8 @@ fn children(lua: &Lua, this: &LuaLanguageTree) -> LuaResult<Table> {
 fn trees(lua: &Lua, this: &LuaLanguageTree) -> LuaResult<Table> {
     let result = lua.create_table()?;
     if let Some(ref tree) = this.tree {
-        result.raw_set(
-            1,
-            LuaTree {
-                inner: Arc::clone(tree),
-            },
-        )?;
+        let tree = Arc::clone(tree);
+        result.raw_set(1, this.tree_of(tree))?;
     }
     Ok(result)
 }
@@ -188,7 +183,7 @@ fn is_valid(
 #[lua_fn]
 fn for_each_tree(_lua: &Lua, this: &mut LuaLanguageTree, r#fn: Function) -> LuaResult<()> {
     let tree = this.ensure_parsed()?;
-    r#fn.call::<()>((LuaTree { inner: tree }, LuaValue::Nil))?;
+    r#fn.call::<()>((this.tree_of(tree), LuaValue::Nil))?;
     Ok(())
 }
 

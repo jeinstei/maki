@@ -4,10 +4,21 @@ use maki_lua_macro::{lua_class, lua_fn};
 use mlua::{Lua, Result as LuaResult};
 use tree_sitter::Tree;
 
+use crate::language::Keep;
+
 use super::node::LuaNode;
 
 pub(crate) struct LuaTree {
     pub(crate) inner: Arc<Tree>,
+    /// Shared with every node and copy of this tree: the code a plugin grammar
+    /// was loaded from stays mapped while any of them can be read.
+    pub(crate) keep: Option<Arc<Keep>>,
+}
+
+impl LuaTree {
+    pub(crate) fn new(inner: Arc<Tree>, keep: Option<Arc<Keep>>) -> Self {
+        Self { inner, keep }
+    }
 }
 
 /// Returns the root node of this tree. This is where you start walking
@@ -22,6 +33,7 @@ fn root(_lua: &Lua, this: &LuaTree) -> LuaResult<LuaNode> {
     Ok(LuaNode::new(
         this.inner.root_node(),
         Arc::clone(&this.inner),
+        this.keep.clone(),
     ))
 }
 
@@ -31,9 +43,10 @@ fn root(_lua: &Lua, this: &LuaTree) -> LuaResult<LuaNode> {
 /// @return (Tree) A new Tree with the same content.
 #[lua_fn]
 fn copy(_lua: &Lua, this: &LuaTree) -> LuaResult<LuaTree> {
-    Ok(LuaTree {
-        inner: Arc::new(this.inner.as_ref().clone()),
-    })
+    Ok(LuaTree::new(
+        Arc::new(this.inner.as_ref().clone()),
+        this.keep.clone(),
+    ))
 }
 
 lua_class! {

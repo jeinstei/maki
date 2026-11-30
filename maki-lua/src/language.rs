@@ -172,6 +172,11 @@ pub struct GrammarStore {
     registered: HashMap<String, String>,
     /// Who registered which alias, so unloading a plugin takes its aliases too.
     alias_owner: HashMap<String, Arc<str>>,
+    /// Code of grammars that were unloaded but are still mapped. A tree, a
+    /// node or a query a Lua value still points into reads that code, and Lua
+    /// frees those at its own pace, so `dlclose` waits for the whole state to
+    /// go rather than racing the collector.
+    retired: Vec<Keep>,
     /// One store per session, not one per grammar: a store's memory holds every
     /// grammar loaded through it, and a session is what a grammar is loaded
     /// into.
@@ -298,12 +303,20 @@ impl GrammarStore {
     /// Drops every grammar and alias {owner} loaded, so a plugin that unloads
     /// stops answering for names and extensions it brought.
     ///
-    /// A grammar's code is unmapped here unless a tree holds it: a tree keeps
-    /// its own [`Keep`] for exactly this reason, so the library `dlclose`s when
-    /// the last one goes.
+    /// The grammar's code stays mapped: a tree, node or query a Lua value still
+    /// points into reads it, and Lua frees those when its collector gets to
+    /// them, which is not here. The [`Keep`] therefore moves to [`Self::retired`]
+    /// and `dlclose` waits for the session to end.
     pub fn remove_owner(&mut self, owner: &str) {
-        self.by_name
-            .retain(|_, added| added.owner.as_ref() != owner);
+        let mut gone = Vec::new();
+        self.by_name.retain(|_, added| {
+            let keep = added.owner.as_ref() != owner;
+            if !keep {
+                gone.push(added.keep.clone());
+            }
+            keep
+        });
+        self.retired.append(&mut gone);
         self.alias_owner.retain(|ft, who| {
             let keep = who.as_ref() != owner;
             if !keep {
@@ -871,6 +884,11 @@ mod tests {
         assert_eq!(store.added_for_extension(PROBE_EXT), ["probe_kept"]);
         assert_eq!(store.registered_lang("gone_alias"), None);
         assert_eq!(store.registered_lang("kept_alias"), Some("probe_kept"));
+        assert_eq!(
+            store.retired.len(),
+            1,
+            "the unloaded grammar's code must stay mapped: a tree a Lua value still holds reads it"
+        );
     }
 
     /// A stub grammar, built by `fixtures/build-grammar-fixtures.sh` in

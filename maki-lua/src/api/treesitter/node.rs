@@ -4,6 +4,8 @@ use maki_lua_macro::{lua_class, lua_fn};
 use mlua::{AnyUserData, Error, Function, Lua, MultiValue, Result as LuaResult, Value};
 use tree_sitter::{Node, Point, Tree};
 
+use crate::language::Keep;
+
 use super::tree::LuaTree;
 
 const NODE_NOT_FOUND_MSG: &str = "node not found in tree";
@@ -11,15 +13,19 @@ const NODE_NOT_FOUND_MSG: &str = "node not found in tree";
 #[derive(Clone)]
 pub(crate) struct LuaNode {
     pub(crate) tree: Arc<Tree>,
+    /// Shared with the tree it came from: reading a node's kind or text reads
+    /// the grammar's code, which must stay mapped until the node goes.
+    pub(crate) keep: Option<Arc<Keep>>,
     start: usize,
     end: usize,
     id: usize,
 }
 
 impl LuaNode {
-    pub(crate) fn new(node: Node<'_>, tree: Arc<Tree>) -> Self {
+    pub(crate) fn new(node: Node<'_>, tree: Arc<Tree>, keep: Option<Arc<Keep>>) -> Self {
         Self {
             tree,
+            keep,
             start: node.start_byte(),
             end: node.end_byte(),
             id: node.id(),
@@ -64,7 +70,7 @@ impl LuaNode {
     }
 
     fn wrap(&self, node: Node) -> Self {
-        Self::new(node, Arc::clone(&self.tree))
+        Self::new(node, Arc::clone(&self.tree), self.keep.clone())
     }
 
     fn wrap_opt(&self, node: Option<Node>) -> Option<Self> {
@@ -439,9 +445,7 @@ fn sexpr(_lua: &Lua, this: &LuaNode) -> LuaResult<String> {
 /// @return (Tree) The owning tree.
 #[lua_fn]
 fn tree(_lua: &Lua, this: &LuaNode) -> LuaResult<LuaTree> {
-    Ok(LuaTree {
-        inner: Arc::clone(&this.tree),
-    })
+    Ok(LuaTree::new(Arc::clone(&this.tree), this.keep.clone()))
 }
 
 lua_class! {

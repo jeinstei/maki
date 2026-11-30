@@ -307,7 +307,11 @@ fn collect_captures(query: &Query, args: &IterArgs) -> mlua::Result<Vec<CaptureE
         let capture = &m.captures()[*capture_idx];
         results.push(CaptureEntry {
             capture_index: capture.index,
-            node: LuaNode::new(capture.node, Arc::clone(&args.lua_node.tree)),
+            node: LuaNode::new(
+                capture.node,
+                Arc::clone(&args.lua_node.tree),
+                args.lua_node.keep.clone(),
+            ),
             metadata,
         });
     }
@@ -339,7 +343,11 @@ fn collect_matches(query: &Query, args: &IterArgs) -> mlua::Result<Vec<MatchEntr
             captures_map
                 .entry(capture.index)
                 .or_default()
-                .push(LuaNode::new(capture.node, Arc::clone(&args.lua_node.tree)));
+                .push(LuaNode::new(
+                    capture.node,
+                    Arc::clone(&args.lua_node.tree),
+                    args.lua_node.keep.clone(),
+                ));
         }
         results.push(MatchEntry {
             pattern_index: m.pattern_index,
